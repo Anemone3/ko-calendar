@@ -164,21 +164,23 @@ pub fn notify(reminders: Vec<Reminder>, sender: UnboundedSender<NativeEvent>, ki
         }
     });
 }
-pub fn register_notifications(directory: &Path) -> Result<(), String> {
+pub fn prepare_notifications(directory: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
-    return crate::windows_notifications::register(directory);
+    {
+        let result = crate::windows_notifications::register(directory)
+            .and_then(|_| crate::windows_notifications::check_permission());
+        if let Err(error) = &result {
+            crate::notification_diagnostics::record(directory, &Err(error.clone()));
+        }
+        result
+    }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = directory;
         Ok(())
     }
 }
-pub fn check_notification_permission() -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    return crate::windows_notifications::check_permission();
-    #[cfg(not(target_os = "windows"))]
-    Ok(())
-}
+
 pub fn open_notification_settings() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {

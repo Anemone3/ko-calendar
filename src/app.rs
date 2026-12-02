@@ -111,11 +111,8 @@ pub struct App {
 impl App {
     pub fn boot(instance: File, mut store: Store) -> (Self, Task<Message>) {
         let today = Local::now().date_naive();
-        let registration =
-            platform::register_notifications(DATA_DIR.get().expect("data directory"));
-        let notification_error = registration
-            .and_then(|_| platform::check_notification_permission())
-            .err();
+        let notification_error =
+            platform::prepare_notifications(DATA_DIR.get().expect("data directory")).err();
         let native = Native::new();
         let snapshot = store.google_snapshot().ok().flatten();
         let mut sound_error = None;
@@ -634,10 +631,9 @@ impl App {
             }
             Message::Test => {
                 self.notification_error = None;
-                let registration =
-                    platform::register_notifications(DATA_DIR.get().expect("data directory"))
-                        .and_then(|_| platform::check_notification_permission());
-                if let Err(error) = registration {
+                if let Err(error) =
+                    platform::prepare_notifications(DATA_DIR.get().expect("data directory"))
+                {
                     self.notification_error = Some(error);
                     return self.open();
                 }

@@ -2,6 +2,7 @@
 
 mod app;
 mod icons;
+mod notification_diagnostics;
 mod platform;
 mod sound;
 mod ui;
