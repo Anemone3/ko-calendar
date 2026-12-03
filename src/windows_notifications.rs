@@ -1,5 +1,9 @@
 //! Desktop identity and native toast delivery. A successful Show call alone is not delivery proof.
-use crate::{app::DATA_DIR, platform::NativeEvent};
+use crate::{
+    app::DATA_DIR,
+    notification_diagnostics::{APP_DISABLED, BANNERS_DISABLED, USER_DISABLED, at_stage, record},
+    platform::NativeEvent,
+};
 use kokonut_calendar::model::Reminder;
 use kokonut_calendar::sound_settings::SoundKind;
 use std::{
@@ -71,30 +75,51 @@ impl Drop for Apartment {
 pub fn register(directory: &Path) -> Result<(), String> {
     // Give the process, shortcut, toast notifier and registry the same explicit identity.
     unsafe {
-        SetCurrentProcessExplicitAppUserModelID(w!("Kokonut.Calendar"))
-            .map_err(|e| e.to_string())?;
+        at_stage(
+            SetCurrentProcessExplicitAppUserModelID(w!("Kokonut.Calendar")),
+            "Asignar la identidad de avisos al proceso",
+        )?;
     }
     let ico = directory.join("kokonut.ico");
     let png = directory.join("kokonut.png");
-    std::fs::write(&ico, include_bytes!("../assets/kokonut.ico")).map_err(|e| e.to_string())?;
-    std::fs::write(&png, include_bytes!("../assets/kokonut.png")).map_err(|e| e.to_string())?;
-    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    let key = windows_registry::CURRENT_USER
-        .create("Software\\Classes\\AppUserModelId\\Kokonut.Calendar")
-        .map_err(|e| e.to_string())?;
-    key.set_string("DisplayName", kokonut_calendar::APP_NAME)
-        .map_err(|e| e.to_string())?;
-    key.set_string("IconUri", png.to_string_lossy())
-        .map_err(|e| e.to_string())?;
-    key.set_string("ExecutablePath", executable.to_string_lossy())
-        .map_err(|e| e.to_string())?;
+    at_stage(
+        std::fs::write(&ico, include_bytes!("../assets/kokonut.ico")),
+        "Guardar el icono del acceso directo",
+    )?;
+    at_stage(
+        std::fs::write(&png, include_bytes!("../assets/kokonut.png")),
+        "Guardar el icono del remitente",
+    )?;
+    let executable = at_stage(
+        std::env::current_exe(),
+        "Localizar el ejecutable de ko-calendar",
+    )?;
+    let key = at_stage(
+        windows_registry::CURRENT_USER.create(r"Software\Classes\AppUserModelId\Kokonut.Calendar"),
+        "Abrir el registro de identidad de avisos",
+    )?;
+    at_stage(
+        key.set_string("DisplayName", kokonut_calendar::APP_NAME),
+        "Registrar el nombre del remitente",
+    )?;
+    at_stage(
+        key.set_string("IconUri", png.to_string_lossy()),
+        "Registrar el icono del remitente",
+    )?;
+    at_stage(
+        key.set_string("ExecutablePath", executable.to_string_lossy()),
+        "Registrar el ejecutable del remitente",
+    )?;
     let programs = std::env::var_os("APPDATA")
         .map(std::path::PathBuf::from)
         .ok_or("No se encontró el menú Inicio del usuario.")?
         .join("Microsoft/Windows/Start Menu/Programs");
-    std::fs::create_dir_all(&programs).map_err(|e| e.to_string())?;
+    at_stage(
+        std::fs::create_dir_all(&programs),
+        "Abrir la carpeta del menú Inicio",
+    )?;
     let shortcut = programs.join("ko-calendar.lnk");
-    std::thread::spawn(move || -> Result<(), String> {
+    let result = std::thread::spawn(move || -> Result<(), String> {
         let _apartment = Apartment::new(true).map_err(|e| e.to_string())?;
         let target = HSTRING::from(executable.as_os_str());
         let path = HSTRING::from(shortcut.as_os_str());
@@ -124,23 +149,32 @@ pub fn register(directory: &Path) -> Result<(), String> {
         Ok(())
     })
     .join()
-    .map_err(|_| "No se pudo registrar el acceso directo de ko-calendar.".to_string())??;
+    .map_err(|_| "No se pudo registrar el acceso directo de ko-calendar.".to_string())?;
+    at_stage(result, "Registrar el acceso directo de Inicio")?;
     let legacy_shortcut = programs.join("Kokonut Calendar.lnk");
     if legacy_shortcut.exists() {
-        std::fs::remove_file(legacy_shortcut).map_err(|e| e.to_string())?;
+        at_stage(
+            std::fs::remove_file(legacy_shortcut),
+            "Retirar el acceso directo antiguo",
+        )?;
     }
     Ok(())
 }
 
 fn availability(setting: NotificationSetting) -> Result<(), String> {
-    match setting{
-        NotificationSetting::Enabled=>Ok(()),
-        NotificationSetting::DisabledForApplication=>Err("Windows tiene desactivadas las notificaciones de ko-calendar. Revisa Configuración → Sistema → Notificaciones → ko-calendar.".into()),
-        NotificationSetting::DisabledForUser=>Err("Las notificaciones de Windows están desactivadas para este usuario.".into()),
-        NotificationSetting::DisabledByGroupPolicy=>Err("Una directiva del sistema bloquea las notificaciones.".into()),
-        NotificationSetting::DisabledByManifest=>Err("Windows no reconoce correctamente el registro de notificaciones de ko-calendar.".into()),
-        _=>Err("Windows no permite mostrar esta notificación.".into()),
-    }
+    let error = match setting {
+        NotificationSetting::Enabled => return Ok(()),
+        NotificationSetting::DisabledForApplication => APP_DISABLED,
+        NotificationSetting::DisabledForUser => USER_DISABLED,
+        NotificationSetting::DisabledByGroupPolicy => {
+            "Una directiva del sistema bloquea las notificaciones."
+        }
+        NotificationSetting::DisabledByManifest => {
+            "Windows no reconoce correctamente el registro de notificaciones de ko-calendar."
+        }
+        _ => "Windows no permite mostrar esta notificación.",
+    };
+    Err(error.into())
 }
 
 fn banners_enabled() -> Result<(), String> {
@@ -148,17 +182,25 @@ fn banners_enabled() -> Result<(), String> {
         "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Kokonut.Calendar",
     ) && settings.get_u32("ShowBanner").ok() == Some(0)
     {
-        return Err("Los banners de ko-calendar están desactivados en Windows. Actívalos en Configuración → Sistema → Notificaciones → ko-calendar.".into());
+        return Err(BANNERS_DISABLED.into());
     }
     Ok(())
 }
 
 pub fn check_permission() -> Result<(), String> {
     std::thread::spawn(|| {
-        let _apartment = Apartment::new(false).map_err(|e| e.to_string())?;
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))
-            .map_err(|e| e.to_string())?;
-        availability(notifier.Setting().map_err(|e| e.to_string())?)?;
+        let _apartment = at_stage(
+            Apartment::new(false),
+            "Inicializar la comprobación de avisos",
+        )?;
+        let notifier = at_stage(
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID)),
+            "Crear el emisor de avisos al comprobar el permiso",
+        )?;
+        availability(at_stage(
+            notifier.Setting(),
+            "Consultar el permiso de avisos",
+        )?)?;
         banners_enabled()
     })
     .join()
@@ -168,11 +210,7 @@ pub fn check_permission() -> Result<(), String> {
 fn status(sender: &UnboundedSender<NativeEvent>, result: Result<String, String>) {
     // No meeting titles or message content in diagnostics.
     if let Some(directory) = DATA_DIR.get() {
-        let data = serde_json::json!({"at":chrono::Local::now().to_rfc3339(),"result":result});
-        let _ = std::fs::write(
-            directory.join("notification-diagnostic.json"),
-            serde_json::to_vec_pretty(&data).unwrap_or_default(),
-        );
+        record(directory, &result);
     }
     let _ = sender.send(NativeEvent::NotificationResult(result));
 }
@@ -191,14 +229,19 @@ fn show(
     sender: &UnboundedSender<NativeEvent>,
     kind: SoundKind,
 ) -> Result<(), String> {
-    let _apartment = Apartment::new(false).map_err(|e| e.to_string())?;
+    let _apartment = at_stage(Apartment::new(false), "Inicializar el envío del aviso")?;
     let Some(first) = reminders.first() else {
         return Ok(());
     };
     let app_id = HSTRING::from(APP_ID);
-    let notifier =
-        ToastNotificationManager::CreateToastNotifierWithId(&app_id).map_err(|e| e.to_string())?;
-    availability(notifier.Setting().map_err(|e| e.to_string())?)?;
+    let notifier = at_stage(
+        ToastNotificationManager::CreateToastNotifierWithId(&app_id),
+        "Crear el emisor al enviar el aviso",
+    )?;
+    availability(at_stage(
+        notifier.Setting(),
+        "Consultar el permiso antes de enviar",
+    )?)?;
     banners_enabled()?;
     let multiple = reminders.len() > 1;
     let title = if multiple {
@@ -222,11 +265,15 @@ fn show(
         escape(&title),
         escape(&body)
     );
-    let document = XmlDocument::new().map_err(|e| e.to_string())?;
-    document
-        .LoadXml(&HSTRING::from(xml))
-        .map_err(|e| e.to_string())?;
-    let toast = ToastNotification::CreateToastNotification(&document).map_err(|e| e.to_string())?;
+    let document = at_stage(XmlDocument::new(), "Crear el documento XML del aviso")?;
+    at_stage(
+        document.LoadXml(&HSTRING::from(xml)),
+        "Cargar el XML del aviso",
+    )?;
+    let toast = at_stage(
+        ToastNotification::CreateToastNotification(&document),
+        "Crear el aviso",
+    )?;
     let tag = HSTRING::from(format!("{:x}", first.id));
     toast.SetTag(&tag).map_err(|e| e.to_string())?;
     let group = HSTRING::from(match kind {
@@ -289,7 +336,7 @@ fn show(
             },
         ))
         .map_err(|e| e.to_string())?;
-    notifier.Show(&toast).map_err(|e| e.to_string())?;
+    at_stage(notifier.Show(&toast), "Enviar el aviso a Windows")?;
     let mut active = ACTIVE.lock().map_err(|e| e.to_string())?;
     active.push_back(toast);
     while active.len() > 32 {
@@ -307,10 +354,15 @@ fn show(
             let _ = sender.send(NativeEvent::NotificationSound(kind));
             return Ok(());
         }
-        let history = ToastNotificationManager::History()
-            .and_then(|h| h.GetHistoryWithId(&app_id))
-            .map_err(|e| e.to_string())?;
-        for index in 0..history.Size().map_err(|e| e.to_string())? {
+        let history = at_stage(
+            ToastNotificationManager::History(),
+            "Abrir el historial de avisos de Windows",
+        )?;
+        let history = at_stage(
+            history.GetHistoryWithId(&app_id),
+            "Consultar el historial de avisos de ko-calendar",
+        )?;
+        for index in 0..at_stage(history.Size(), "Leer el historial de avisos")? {
             if let Ok(item) = history.GetAt(index)
                 && item.Tag().ok().as_ref() == Some(&tag)
                 && item.Group().ok().as_ref() == Some(&group)
